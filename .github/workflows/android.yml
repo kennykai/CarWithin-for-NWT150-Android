@@ -1,0 +1,24 @@
+name: Android build
+
+# main 的构建与发版统一由 release.yml 负责（会产出预览版 APK），
+# 这里只做 PR 校验和手动构建，避免每次推送重复跑两遍。
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Assemble debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/app-debug.apk

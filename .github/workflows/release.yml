@@ -1,0 +1,214 @@
+name: Release APK
+
+# 三种触发方式：
+#   1. 推送 v* tag          -> 正式版 Release（用 tag 作为版本号）
+#   2. 推送 main            -> 开发预览版 prerelease（版本号 0.3.0-dev.<构建号>，滚动更新 dev-latest）
+#   3. 手动触发（可填 tag） -> 填了 tag 发正式版，留空则发预览版
+on:
+  push:
+    tags:
+      - 'v*'
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.3.0). Leave empty to build a dev preview.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # 需要完整 tag 历史，git describe 才能取到基线版本号。
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x gradlew
+
+      # Optional: set KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD
+      # / KEYSTORE_TYPE in repo Secrets to sign with your own key (PKCS12 or JKS).
+      # Without them the APK falls back to debug signing.
+      - name: Prepare signing keystore (optional)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > release.jks
+            echo "已写入 release.jks，将使用正式签名"
+          else
+            echo "::warning::未配置 KEYSTORE_BASE64，本次产物为 debug 签名"
+          fi
+
+      - name: Resolve version
+        id: ver
+        run: |
+          set -eu
+          IS_RELEASE=false
+          TAG=""
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+            IS_RELEASE=true
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+            IS_RELEASE=true
+          fi
+
+          if [ "$IS_RELEASE" = "true" ]; then
+            SUFFIX=""
+            OUT_NAME="carwithin-for-android-${TAG}.apk"
+          else
+            # 预览版不注入 RELEASE_TAG：基线由 gradle.properties 的 carwithin.version 决定，
+            # 若该版本不大于最近 tag，Gradle 会自动 patch +1。
+            TAG=""
+            SUFFIX="-dev.${{ github.run_number }}"
+            OUT_NAME="carwithin-for-android-dev.apk"
+          fi
+
+          {
+            echo "tag=$TAG"
+            echo "suffix=$SUFFIX"
+            echo "is_release=$IS_RELEASE"
+            echo "out_name=$OUT_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "基线 tag: ${TAG:-<由 gradle.properties 决定>} | 后缀: ${SUFFIX:-无} | 正式版: $IS_RELEASE | 文件名: $OUT_NAME"
+
+      - name: Build release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_TYPE: ${{ secrets.KEYSTORE_TYPE || 'PKCS12' }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+          VERSION_SUFFIX: ${{ steps.ver.outputs.suffix }}
+        run: |
+          set -o pipefail
+          # 留一份到 /tmp：失败时下面那步会把错误行转成 annotation，
+          # 这样即使拿不到完整 job log（没有 token 时 API 不给下载），也能看到编译错误。
+          ./gradlew :app:assembleRelease --no-daemon 2>&1 | tee /tmp/build-release.log
+
+      - name: Surface build error
+        if: failure()
+        run: |
+          LOG=/tmp/build-release.log
+          [ -f "$LOG" ] || { echo "no build log"; exit 0; }
+          echo "===== 关键错误行 ====="
+          grep -nE "error:|error;|^e: |What went wrong|FAILURE:|Caused by:|Execution failed|> Task .* FAILED" "$LOG" | tail -40 | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+          echo "===== 末尾 60 行 ====="
+          tail -60 "$LOG" | while IFS= read -r line; do
+            echo "::error::$line"
+          done
+
+      # 把打进 APK 的真实版本号打到 CI 日志，方便核对 tag 与版本是否一致。
+      - name: Show APK version
+        id: apk
+        run: |
+          META=app/build/outputs/apk/release/output-metadata.json
+          if [ -f "$META" ]; then
+            cat "$META"
+            VM=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['elements'][0]['versionName'])" "$META")
+            VC=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['elements'][0]['versionCode'])" "$META")
+            echo "version_name=$VM" >> "$GITHUB_OUTPUT"
+            echo "version_code=$VC" >> "$GITHUB_OUTPUT"
+            echo "打进 APK 的版本: $VM (versionCode $VC)"
+          else
+            echo "未找到 output-metadata.json"
+          fi
+
+      # 校验签名，确认用的是正式密钥而不是 debug 密钥。
+      - name: Verify APK signature
+        run: |
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | tail -1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk | head -12
+          else
+            echo "未找到 apksigner，跳过签名校验"
+          fi
+
+      - name: Prepare artifact
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/${{ steps.ver.outputs.out_name }}"
+          ls -l dist
+
+      # 预览版额外产出一个 debug 包：与正式版同包名、debug 签名，装前需卸载正式版。
+      # 用来抓完整堆栈、连 adb 调试；正式版不产出。
+      - name: Build debug APK
+        if: ${{ steps.ver.outputs.is_release != 'true' }}
+        env:
+          VERSION_SUFFIX: ${{ steps.ver.outputs.suffix }}
+          # debug 也复用正式密钥签名（见 app/build.gradle.kts），所以这里必须把
+          # 密钥相关的环境变量一起传进来，否则 signingConfig 里的密码为空、签名直接失败。
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEYSTORE_TYPE: ${{ secrets.KEYSTORE_TYPE || 'PKCS12' }}
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Add debug APK to dist
+        if: ${{ steps.ver.outputs.is_release != 'true' }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk dist/CarWithin-debug.apk
+          ls -l dist
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: apk-${{ steps.ver.outputs.is_release == 'true' && steps.ver.outputs.tag || format('dev-{0}', github.run_number) }}
+          path: dist/*.apk
+
+      # 正式版：tag 推送或手动指定 tag。
+      - name: Publish release
+        if: ${{ steps.ver.outputs.is_release == 'true' }}
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          files: dist/*.apk
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          draft: false
+          prerelease: false
+
+      # 预览版：main 每次推送，滚动更新同一个 dev-latest prerelease。
+      - name: Publish dev prerelease
+        if: ${{ steps.ver.outputs.is_release != 'true' }}
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: dev-latest
+          name: 开发预览版 · 自动构建
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: dist/*.apk
+          body: |
+            main 分支自动构建，非正式发布，仅供尝鲜测试。
+
+            | 项目 | 值 |
+            | --- | --- |
+            | 版本 | `${{ steps.apk.outputs.version_name }}`（versionCode ${{ steps.apk.outputs.version_code }}） |
+            | 提交 | `${{ github.sha }}` |
+            | 构建号 | #${{ github.run_number }} |
+
+            **下载哪个？**
+
+            - `carwithin-for-android-dev.apk`：正式签名的预览版，可覆盖安装到已有的正式版。
+            - `CarWithin-debug.apk`：debug 签名、可直接连 adb 调试，**装前必须先卸载正式版**。
+
+            > 与正式版使用同一套签名密钥（仓库已配置 Secrets 时），预览版可直接覆盖安装；
+            > debug 签名与正式签名不同，两者互相覆盖都需要先卸载。
