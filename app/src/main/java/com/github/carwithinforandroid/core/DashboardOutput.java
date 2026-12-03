@@ -14,4 +14,7 @@ public interface DashboardOutput {
     void stop();
 
     String status();
+
+    /** 已连上的仪表地址；还没握手成功时返回 null。 */
+    String targetIp();
 }

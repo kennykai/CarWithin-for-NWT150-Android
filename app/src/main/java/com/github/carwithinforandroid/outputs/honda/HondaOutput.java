@@ -109,6 +109,11 @@ public final class HondaOutput implements DashboardOutput {
         return connection == null ? "IDLE" : connection.status();
     }
 
+    @Override
+    public String targetIp() {
+        return connection == null ? null : connection.targetIp();
+    }
+
     private static String probeExisting(Context context, int port) {
         ZeehoNetwork.Nic nic = ZeehoNetwork.best(context);
         if (nic == null) return null;
