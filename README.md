@@ -1,5 +1,7 @@
 # NWT150 合并说明
 
+【NWT150 车主 还在测试中。。。。】
+
 本目录以 [Andrew8102/Carwithin-for-android](https://github.com/Andrew8102/Carwithin-for-android) 为底，补上五羊本田 NWT150 的本田 PXC 输出。
 
 - 默认车型是 **五羊本田 NWT150**，分辨率预设 `480×638`，帧率 30。
