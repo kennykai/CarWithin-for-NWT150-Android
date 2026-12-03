@@ -100,6 +100,10 @@ public class MainActivity extends Activity {
     private EditText discoveryPortInput;
     private Spinner profileSpinner;
     private Spinner patternSpinner;
+    private Spinner sizeSpinner;
+    private EditText sizeWidthInput;
+    private EditText sizeHeightInput;
+    private boolean sizeSpinnerReady;
     private CheckBox autoLaunchCheck;
     private Button startButton;
     private Button carlifeButton;
@@ -493,6 +497,7 @@ public class MainActivity extends Activity {
     }
 
     private void startCarlifeWithLaunch() {
+        if (!applySizeChoice()) return;
         if (session.isActive()) {
             // 之前这里直接 return，界面上什么反应都没有，用户会以为按钮坏了。
             String phase = session.sourcePhase();
@@ -634,6 +639,7 @@ public class MainActivity extends Activity {
 
     private void addControlCard(LinearLayout root) {
         LinearLayout card = card("② 投屏控制");
+        addSizePicker(card);
 
         startButton = button("开始投屏（录屏）", "#0EA5E9");
         startButton.setOnClickListener(safe("开始投屏", () -> {
@@ -656,7 +662,10 @@ public class MainActivity extends Activity {
         card.addView(oneKeyButton);
 
         testButton = button("用测试图验证出画（无需录屏授权）", "#8B5CF6");
-        testButton.setOnClickListener(safe("测试图投屏", () -> session.startTest(this, null)));
+        testButton.setOnClickListener(safe("测试图投屏", () -> {
+            if (!applySizeChoice()) return;
+            session.startTest(this, null);
+        }));
         card.addView(testButton);
 
         // 忘了先连仪表 Wi-Fi 时用这个：只补连仪表，CarLife 会话不重开。
@@ -1167,7 +1176,141 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void addSizePicker(LinearLayout card) {
+        TextView label = new TextView(this);
+        label.setText("仪表分辨率");
+        label.setTextSize(13f);
+        label.setTypeface(null, Typeface.BOLD);
+        label.setTextColor(Color.parseColor(TEXT));
+        label.setPadding(0, 0, 0, dp(4));
+        card.addView(label);
+
+        sizeSpinner = new Spinner(this);
+        List<VehicleProfile.FrameSize> choices = VehicleProfile.sizeChoices();
+        ArrayAdapter<VehicleProfile.FrameSize> adapter = new ArrayAdapter<>(this,
+                android.R.layout.simple_spinner_item, choices);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        sizeSpinner.setAdapter(adapter);
+        card.addView(sizeSpinner);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        sizeWidthInput = input("宽", "");
+        sizeHeightInput = input("高", "");
+        sizeWidthInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        sizeHeightInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        half.rightMargin = dp(6);
+        sizeWidthInput.setLayoutParams(half);
+        sizeHeightInput.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(sizeWidthInput);
+        row.addView(sizeHeightInput);
+        card.addView(row);
+
+        TextView tip = new TextView(this);
+        tip.setText("「跟随仪表」按车机上报的尺寸编码，换尺码不用手填。"
+                + "选 7寸、竖屏或自定义后，投屏会固定用这个分辨率。"
+                + "自定义填偶数宽高，范围 240–1920。改完直接点开始投屏即可。");
+        tip.setTextSize(11f);
+        tip.setTextColor(Color.parseColor(MUTED));
+        tip.setLineSpacing(0, 1.25f);
+        tip.setPadding(0, dp(4), 0, dp(8));
+        card.addView(tip);
+
+        VehicleProfile current = session.profile();
+        int index = VehicleProfile.sizeChoiceIndex(this,
+                current == null ? 1024 : current.width,
+                current == null ? 600 : current.height);
+        sizeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                refreshSizeFields(position);
+                if (!sizeSpinnerReady) return;
+                try {
+                    applySizeChoice();
+                } catch (NumberFormatException e) {
+                    LogBus.log("自定义分辨率还没填完，或超出 240–1920");
+                }
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+            }
+        });
+        sizeSpinner.setSelection(index);
+        refreshSizeFields(index);
+        sizeSpinner.post(() -> sizeSpinnerReady = true);
+    }
+
+    private void refreshSizeFields(int index) {
+        List<VehicleProfile.FrameSize> choices = VehicleProfile.sizeChoices();
+        if (index < 0 || index >= choices.size()) return;
+        VehicleProfile.FrameSize choice = choices.get(index);
+        boolean custom = choice.custom();
+        sizeWidthInput.setEnabled(custom);
+        sizeHeightInput.setEnabled(custom);
+        if (choice.follow()) {
+            sizeWidthInput.setText("");
+            sizeHeightInput.setText("");
+            sizeWidthInput.setHint("自动");
+            sizeHeightInput.setHint("自动");
+        } else if (!custom) {
+            sizeWidthInput.setText(String.valueOf(choice.width));
+            sizeHeightInput.setText(String.valueOf(choice.height));
+        }
+    }
+
+    /** 把页面上的尺码写入配置。返回 false 表示自定义数字无效，调用方应停止投屏。 */
+    private boolean applySizeChoice() {
+        if (sizeSpinner == null) return true;
+        List<VehicleProfile.FrameSize> choices = VehicleProfile.sizeChoices();
+        int index = sizeSpinner.getSelectedItemPosition();
+        if (index < 0 || index >= choices.size()) return true;
+        VehicleProfile.FrameSize choice = choices.get(index);
+        if (choice.follow()) {
+            VehicleProfile.setFollowDashboard(this, true);
+            if (!session.isActive()) session.configure(this);
+            LogBus.log("分辨率：跟随仪表自动适配");
+            return true;
+        }
+        int width;
+        int height;
+        try {
+            if (choice.custom()) {
+                width = Integer.parseInt(sizeWidthInput.getText().toString().trim());
+                height = Integer.parseInt(sizeHeightInput.getText().toString().trim());
+            } else {
+                width = choice.width;
+                height = choice.height;
+            }
+        } catch (NumberFormatException e) {
+            LogBus.log("请先填写自定义宽高，例如 1024 和 600");
+            return false;
+        }
+        if (width < 240 || height < 240 || width > 1920 || height > 1080) {
+            LogBus.log("分辨率超出范围，宽高需在 240–1920 之间");
+            return false;
+        }
+        width = width & ~1;
+        if (height % 2 != 0) height++;
+        VehicleProfile.setFollowDashboard(this, false);
+        VehicleProfile profile = session.profile();
+        if (profile != null) {
+            profile.width = width;
+            profile.height = height;
+            profile.save(this);
+        }
+        if (widthInput != null) widthInput.setText(String.valueOf(width));
+        if (heightInput != null) heightInput.setText(String.valueOf(height));
+        sizeWidthInput.setText(String.valueOf(width));
+        sizeHeightInput.setText(String.valueOf(height));
+        if (!session.isActive()) session.configure(this);
+        LogBus.log("分辨率：手动 " + width + "×" + height);
+        return true;
+    }
+
     private void requestCastPermission() {
+        if (!applySizeChoice()) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{

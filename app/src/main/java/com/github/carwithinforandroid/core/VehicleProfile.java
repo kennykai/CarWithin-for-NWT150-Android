@@ -119,6 +119,7 @@ public final class VehicleProfile {
     private static final String KEY_PATTERN = "pattern";
     private static final String KEY_AUTO_LAUNCH = "auto_launch";
     private static final String KEY_LAUNCH_PKG = "launch_pkg";
+    private static final String KEY_FOLLOW = "follow_dashboard";
 
     /** 载入当前配置，覆盖预设的可调字段。 */
     public static VehicleProfile load(Context context) {
@@ -180,5 +181,64 @@ public final class VehicleProfile {
 
     public static void setLaunchPackage(Context context, String pkg) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_LAUNCH_PKG, pkg).apply();
+    }
+
+    /** 为 true 时握手后采用仪表上报尺寸。为 false 时使用当前车型里保存的宽高。 */
+    public static boolean followDashboard(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_FOLLOW, true);
+    }
+
+    public static void setFollowDashboard(Context context, boolean follow) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_FOLLOW, follow).apply();
+    }
+
+    /** 页面上的尺码选项。宽或高为 0 表示跟随仪表，-1 表示自定义。 */
+    public static final class FrameSize {
+        public final String label;
+        public final int width;
+        public final int height;
+
+        public FrameSize(String label, int width, int height) {
+            this.label = label;
+            this.width = width;
+            this.height = height;
+        }
+
+        public boolean follow() {
+            return width == 0 || height == 0;
+        }
+
+        public boolean custom() {
+            return width < 0 || height < 0;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
+    public static java.util.List<FrameSize> sizeChoices() {
+        return java.util.Arrays.asList(
+                new FrameSize("跟随仪表（自动适配）", 0, 0),
+                new FrameSize("7寸 1024×600", 1024, 600),
+                new FrameSize("6.2寸 1024×480", 1024, 480),
+                new FrameSize("5寸 800×480", 800, 480),
+                new FrameSize("竖屏 480×638", 480, 638),
+                new FrameSize("竖屏 480×624", 480, 624),
+                new FrameSize("横屏 480×320", 480, 320),
+                new FrameSize("竖屏 640×854", 640, 854),
+                new FrameSize("自定义", -1, -1)
+        );
+    }
+
+    public static int sizeChoiceIndex(Context context, int width, int height) {
+        if (followDashboard(context)) return 0;
+        java.util.List<FrameSize> choices = sizeChoices();
+        for (int i = 1; i < choices.size() - 1; i++) {
+            FrameSize size = choices.get(i);
+            if (size.width == width && size.height == height) return i;
+        }
+        return choices.size() - 1;
     }
 }

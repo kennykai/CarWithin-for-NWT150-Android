@@ -56,6 +56,7 @@ public final class HondaConnection {
 
     private final int encodeWidth;
     private final int encodeHeight;
+    private final boolean followDashboard;
     private final int discoveryPort;
     private final String localIp;
     private String targetIp;
@@ -83,7 +84,8 @@ public final class HondaConnection {
 
     public HondaConnection(String localIp, String targetIp, ZeehoIdentity identity,
                            String packageName, int versionCode, String phoneModel, String osVersion,
-                           int width, int height, int discoveryPort, android.net.Network network) {
+                           int width, int height, int discoveryPort, android.net.Network network,
+                           boolean followDashboard) {
         this.localIp = localIp;
         this.targetIp = targetIp;
         this.identity = identity;
@@ -93,6 +95,7 @@ public final class HondaConnection {
         this.osVersion = osVersion;
         this.encodeWidth = width;
         this.encodeHeight = height;
+        this.followDashboard = followDashboard;
         this.discoveryPort = discoveryPort > 0 ? discoveryPort : DEFAULT_DISCOVERY_PORT;
         this.network = network;
     }
@@ -332,18 +335,22 @@ public final class HondaConnection {
         int encoder = body.length >= 12 ? (int) ZeehoProtocol.u32(body, 8) : 2;
         if (encoder == 0) encoder = 2;
         int ext = body.length >= 30 ? body[29] & 0xff : 0;
-        // 必须回仪表自己报的偶数尺寸。回一个更大的预设（例如 7 寸 1024×600）
-        // 会超出仪表显示缓冲，表现就是手机图标已出现、屏幕全黑。
-        int width = reportedW >= 240 && reportedW <= 1920 ? (reportedW & ~1) : (encodeWidth & ~1);
-        int height = reportedH >= 240 && reportedH <= 1080
-                ? (reportedH % 2 == 0 ? reportedH : reportedH + 1)
-                : (encodeHeight % 2 == 0 ? encodeHeight : encodeHeight + 1);
+        int width;
+        int height;
+        if (!followDashboard && encodeWidth >= 240 && encodeHeight >= 240) {
+            width = encodeWidth & ~1;
+            height = encodeHeight % 2 == 0 ? encodeHeight : encodeHeight + 1;
+            LogBus.log("使用手动分辨率 " + width + "×" + height + "（仪表上报 " + reportedW + "×" + reportedH + "）");
+        } else {
+            // 自动适配：回仪表自己报的偶数尺寸。强行回更大的预设会黑屏。
+            width = reportedW >= 240 && reportedW <= 1920 ? (reportedW & ~1) : (encodeWidth & ~1);
+            height = reportedH >= 240 && reportedH <= 1080
+                    ? (reportedH % 2 == 0 ? reportedH : reportedH + 1)
+                    : (encodeHeight % 2 == 0 ? encodeHeight : encodeHeight + 1);
+            LogBus.log("跟随仪表 " + reportedW + "×" + reportedH + "，回 " + width + "×" + height);
+        }
         negotiatedWidth = width;
         negotiatedHeight = height;
-        LogBus.log("仪表要求 " + reportedW + "×" + reportedH + "，按这个尺寸回 " + width + "×" + height);
-        if (reportedW > 0 && (reportedW != encodeWidth || reportedH != encodeHeight)) {
-            LogBus.log("预设 " + encodeWidth + "×" + encodeHeight + " 与仪表不一致，采集会改成仪表尺寸");
-        }
         ByteBuffer buffer = ByteBuffer.allocate(9).order(ByteOrder.LITTLE_ENDIAN);
         buffer.putInt(encoder);
         buffer.putShort((short) width);

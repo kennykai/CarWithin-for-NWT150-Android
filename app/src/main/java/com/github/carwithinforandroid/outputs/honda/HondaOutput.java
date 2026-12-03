@@ -64,11 +64,13 @@ public final class HondaOutput implements DashboardOutput {
         if (targetIp == null || targetIp.isEmpty()) {
             targetIp = ZeehoNetwork.guessGateway(context);
         }
-        LogBus.log("NWT150 目标 " + targetIp + "，编码 " + localWidth + "×" + localHeight);
+        boolean follow = VehicleProfile.followDashboard(context);
+        LogBus.log("NWT150 目标 " + targetIp + "，编码 " + localWidth + "×" + localHeight
+                + (follow ? "，跟随仪表" : "，手动尺寸"));
         HondaConnection created = new HondaConnection(nic.ip, targetIp, identity,
                 context.getPackageName(), versionCode(context),
                 Build.MODEL, String.valueOf(Build.VERSION.SDK_INT),
-                localWidth, localHeight, discoveryPort, network);
+                localWidth, localHeight, discoveryPort, network, follow);
         connection = created;
         try {
             created.start();
