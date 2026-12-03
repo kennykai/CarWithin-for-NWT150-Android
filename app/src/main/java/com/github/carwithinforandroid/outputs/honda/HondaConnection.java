@@ -75,6 +75,9 @@ public final class HondaConnection {
     private volatile boolean configured;
     private volatile boolean mediaReady;
     private volatile boolean sentPrefix;
+    private volatile int negotiatedWidth;
+    private volatile int negotiatedHeight;
+    private volatile int framesSent;
     private volatile Socket videoSocket;
     private volatile String state = "IDLE";
 
@@ -329,12 +332,17 @@ public final class HondaConnection {
         int encoder = body.length >= 12 ? (int) ZeehoProtocol.u32(body, 8) : 2;
         if (encoder == 0) encoder = 2;
         int ext = body.length >= 30 ? body[29] & 0xff : 0;
-        int width = encodeWidth & ~1;
-        int height = encodeHeight % 2 == 0 ? encodeHeight : encodeHeight + 1;
-        LogBus.log("仪表要求 " + reportedW + "×" + reportedH + "，回编码尺寸 " + width + "×" + height);
-        if (reportedW > 0 && (reportedW != width || reportedH != height)) {
-            LogBus.log("尺寸和仪表上报不一致。若黑屏，把车型分辨率改成 "
-                    + (reportedW & ~1) + "x" + (reportedH % 2 == 0 ? reportedH : reportedH + 1) + " 后重连");
+        // 必须回仪表自己报的偶数尺寸。回一个更大的预设（例如 7 寸 1024×600）
+        // 会超出仪表显示缓冲，表现就是手机图标已出现、屏幕全黑。
+        int width = reportedW >= 240 && reportedW <= 1920 ? (reportedW & ~1) : (encodeWidth & ~1);
+        int height = reportedH >= 240 && reportedH <= 1080
+                ? (reportedH % 2 == 0 ? reportedH : reportedH + 1)
+                : (encodeHeight % 2 == 0 ? encodeHeight : encodeHeight + 1);
+        negotiatedWidth = width;
+        negotiatedHeight = height;
+        LogBus.log("仪表要求 " + reportedW + "×" + reportedH + "，按这个尺寸回 " + width + "×" + height);
+        if (reportedW > 0 && (reportedW != encodeWidth || reportedH != encodeHeight)) {
+            LogBus.log("预设 " + encodeWidth + "×" + encodeHeight + " 与仪表不一致，采集会改成仪表尺寸");
         }
         ByteBuffer buffer = ByteBuffer.allocate(9).order(ByteOrder.LITTLE_ENDIAN);
         buffer.putInt(encoder);
@@ -361,8 +369,26 @@ public final class HondaConnection {
             throw new IOException("等待仪表拉帧被中断", e);
         }
         if (!requested || closed) return;
-        write(socket, ZeehoProtocol.h264(frame.accessUnit, !sentPrefix));
+        try {
+            write(socket, ZeehoProtocol.h264(frame.accessUnit, !sentPrefix));
+        } catch (IllegalArgumentException e) {
+            LogBus.log("跳过无效画面：" + e.getMessage());
+            return;
+        }
         sentPrefix = true;
+        framesSent++;
+        if (framesSent <= 5 || framesSent % 60 == 0) {
+            LogBus.log("已送第 " + framesSent + " 帧 " + frame.accessUnit.length + " 字节"
+                    + (frame.keyframe ? " 关键帧" : ""));
+        }
+    }
+
+    public int negotiatedWidth() {
+        return negotiatedWidth;
+    }
+
+    public int negotiatedHeight() {
+        return negotiatedHeight;
     }
 
     public String status() {

@@ -32,8 +32,8 @@ public final class HondaOutput implements DashboardOutput {
 
     @Override
     public void start(Context context, int width, int height, int fps) throws IOException {
-        int localWidth = width > 0 ? width : (profile == null ? 480 : profile.width);
-        int localHeight = height > 0 ? height : (profile == null ? 638 : profile.height);
+        int localWidth = width > 0 ? width : (profile == null ? 1024 : profile.width);
+        int localHeight = height > 0 ? height : (profile == null ? 600 : profile.height);
         ZeehoIdentity identity;
         try {
             identity = ZeehoIdentity.load(context);
@@ -112,6 +112,14 @@ public final class HondaOutput implements DashboardOutput {
     @Override
     public String targetIp() {
         return connection == null ? null : connection.targetIp();
+    }
+
+    public int negotiatedWidth() {
+        return connection == null ? 0 : connection.negotiatedWidth();
+    }
+
+    public int negotiatedHeight() {
+        return connection == null ? 0 : connection.negotiatedHeight();
     }
 
     private static String probeExisting(Context context, int port) {

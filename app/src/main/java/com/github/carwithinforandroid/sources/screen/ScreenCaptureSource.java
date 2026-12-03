@@ -5,12 +5,14 @@ import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.hardware.display.VirtualDisplay;
 import android.media.projection.MediaProjection;
+import android.os.Bundle;
 import android.view.Surface;
 
 import com.github.carwithinforandroid.core.FrameStats;
 import com.github.carwithinforandroid.core.LogBus;
 import com.github.carwithinforandroid.core.PhoneVideoSource;
 import com.github.carwithinforandroid.core.VideoFrame;
+import com.github.carwithinforandroid.sources.carlife.H264;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -55,15 +57,8 @@ public final class ScreenCaptureSource implements PhoneVideoSource {
         if (projection == null) throw new IllegalStateException("尚未获得录屏授权");
         this.callback = callback;
 
-        MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
-        format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
-        format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-
         try {
-            codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            codec = createEncoder();
             Surface surface = codec.createInputSurface();
             codec.start();
 
@@ -126,33 +121,110 @@ public final class ScreenCaptureSource implements PhoneVideoSource {
                 pendingConfig = data;
                 continue;
             }
-            byte[] accessUnit = buildAccessUnit(data);
+            boolean keyframe = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
+            byte[] accessUnit = buildAccessUnit(data, keyframe);
             if (accessUnit == null) continue;
             FrameStats.get().onEncoded(accessUnit.length);
-            boolean keyframe = (info.flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
             if (callback != null) callback.onFrame(new VideoFrame(accessUnit, System.currentTimeMillis(), keyframe));
         }
     }
 
-    /** 把编码器输出规范成 00 00 00 01 开头的 Annex-B AU，首帧补 SPS/PPS。 */
-    private byte[] buildAccessUnit(byte[] data) {
-        byte[] payload = data;
-        if (pendingConfig != null) {
-            ByteArrayOutputStream merged = new ByteArrayOutputStream(pendingConfig.length + data.length);
-            merged.write(pendingConfig, 0, pendingConfig.length);
-            merged.write(data, 0, data.length);
-            payload = merged.toByteArray();
-            pendingConfig = null;
+    /** 规范成 00 00 00 01 开头的 Annex-B。每个关键帧都带上 SPS/PPS，仪表才能开始解码。 */
+    private byte[] buildAccessUnit(byte[] data, boolean keyframe) {
+        byte[] payload = normalize(H264.toAnnexB(data));
+        if (payload == null) return null;
+        boolean hasSps = payload.length > 4 && (payload[4] & 0x1f) == H264.NAL_SPS;
+        if (keyframe && pendingConfig != null && !hasSps) {
+            byte[] config = normalize(H264.toAnnexB(pendingConfig));
+            if (config != null) {
+                ByteArrayOutputStream merged = new ByteArrayOutputStream(config.length + payload.length);
+                merged.write(config, 0, config.length);
+                merged.write(payload, 0, payload.length);
+                payload = merged.toByteArray();
+            }
         }
-        if (payload.length < 5) return null;
+        return payload;
+    }
+
+    private static byte[] normalize(byte[] payload) {
+        if (payload == null || payload.length < 5) return null;
         if (startsWith4(payload, 0)) return payload;
         if (startsWith3(payload, 0)) {
             byte[] normalized = new byte[payload.length + 1];
-            normalized[0] = 0;
             System.arraycopy(payload, 0, normalized, 1, payload.length);
             return normalized;
         }
         return null;
+    }
+
+    /** 仪表报出真实尺寸后重开采集。不能停掉 MediaProjection，否则要重新授权。 */
+    public void restart(int newWidth, int newHeight) {
+        int w = newWidth & ~1;
+        int h = newHeight % 2 == 0 ? newHeight : newHeight + 1;
+        if (w == width && h == height && running) {
+            requestKeyFrame();
+            return;
+        }
+        LogBus.log("按仪表尺寸重启录屏 " + w + "×" + h);
+        running = false;
+        Thread thread = encoderThread;
+        if (thread != null) {
+            try {
+                thread.join(1200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        encoderThread = null;
+        if (virtualDisplay != null) {
+            virtualDisplay.release();
+            virtualDisplay = null;
+        }
+        releaseCodec();
+        pendingConfig = null;
+        width = w;
+        height = h;
+        start(null, callback);
+    }
+
+    public void requestKeyFrame() {
+        MediaCodec encoder = codec;
+        if (encoder == null) return;
+        Bundle params = new Bundle();
+        params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0);
+        try {
+            encoder.setParameters(params);
+        } catch (Exception ignored) {
+            // 部分机型不支持中途请求关键帧，下一秒的周期 I 帧仍会到来
+        }
+    }
+
+    private MediaCodec createEncoder() throws Exception {
+        MediaCodec encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+        try {
+            encoder.configure(videoFormat(true), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            return encoder;
+        } catch (Exception first) {
+            encoder.release();
+            LogBus.log("Baseline 编码档不可用，改用默认档：" + first.getMessage());
+            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            encoder.configure(videoFormat(false), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            return encoder;
+        }
+    }
+
+    private MediaFormat videoFormat(boolean baseline) {
+        MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
+        format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+        format.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1);
+        if (baseline) {
+            format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
+            format.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31);
+        }
+        return format;
     }
 
     private static boolean startsWith4(byte[] data, int offset) {

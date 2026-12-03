@@ -2,6 +2,9 @@ package com.github.carwithinforandroid.core;
 
 import android.content.Context;
 
+import com.github.carwithinforandroid.outputs.honda.HondaOutput;
+import com.github.carwithinforandroid.sources.screen.ScreenCaptureSource;
+
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -99,6 +102,29 @@ public final class CastEngine implements PhoneVideoSource.Callback {
         startOutputThread(context, 3);
     }
 
+    /** 握手完成后按仪表上报尺寸重开采集。尺寸对不上时仪表会亮手机图标但画面全黑。 */
+    private void matchDashboardSize() {
+        if (!(output instanceof HondaOutput)) return;
+        HondaOutput honda = (HondaOutput) output;
+        int width = honda.negotiatedWidth();
+        int height = honda.negotiatedHeight();
+        if (width < 240 || height < 240) return;
+        if (width == outputWidth && height == outputHeight) {
+            if (source instanceof ScreenCaptureSource) {
+                ((ScreenCaptureSource) source).requestKeyFrame();
+            }
+            return;
+        }
+        LogBus.log("仪表尺寸 " + width + "×" + height + "，预设是 " + outputWidth + "×" + outputHeight + "，改为仪表尺寸");
+        outputWidth = width;
+        outputHeight = height;
+        if (source instanceof ScreenCaptureSource) {
+            ((ScreenCaptureSource) source).restart(width, height);
+        } else {
+            LogBus.log("当前画面源不能中途改尺寸。请把车型分辨率改成 " + width + "x" + height + " 后重新开始");
+        }
+    }
+
     private void startOutputThread(Context context, int attempts) {
         if (!connecting.compareAndSet(false, true)) {
             LogBus.log("正在连仪表，稍等（不要连点）");
@@ -109,6 +135,7 @@ public final class CastEngine implements PhoneVideoSource.Callback {
                 for (int i = 1; i <= attempts && !stopped && !outputReady; i++) {
                     try {
                         output.start(context, outputWidth, outputHeight, outputFps);
+                        matchDashboardSize();
                         outputReady = true;
                         if (!state.get().startsWith("ERROR")) state.set("RUNNING");
                         LogBus.log("推流已就绪：向仪表申报 " + outputWidth + "x" + outputHeight

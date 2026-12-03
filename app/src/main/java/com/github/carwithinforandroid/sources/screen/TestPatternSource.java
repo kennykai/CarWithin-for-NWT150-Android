@@ -12,6 +12,7 @@ import com.github.carwithinforandroid.core.FrameStats;
 import com.github.carwithinforandroid.core.LogBus;
 import com.github.carwithinforandroid.core.PhoneVideoSource;
 import com.github.carwithinforandroid.core.VideoFrame;
+import com.github.carwithinforandroid.sources.carlife.H264;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
@@ -53,14 +54,25 @@ public final class TestPatternSource implements PhoneVideoSource {
     @Override
     public void start(android.content.Context context, Callback callback) {
         this.callback = callback;
-        MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
-        format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
-        format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
-        format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
         try {
             codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            MediaFormat format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height);
+            format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate);
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, fps);
+            format.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+            format.setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1);
+            format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline);
+            format.setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31);
+            try {
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            } catch (Exception profileRejected) {
+                codec.release();
+                codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+                format.removeKey(MediaFormat.KEY_PROFILE);
+                format.removeKey(MediaFormat.KEY_LEVEL);
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            }
             surface = codec.createInputSurface();
             codec.start();
 
@@ -230,21 +242,21 @@ public final class TestPatternSource implements PhoneVideoSource {
     }
 
     private byte[] buildAccessUnit(byte[] data) {
-        byte[] payload = data;
+        byte[] payload = H264.toAnnexB(data);
+        if (payload.length >= 4 && payload[0] == 0 && payload[1] == 0 && payload[2] == 1) {
+            byte[] normalized = new byte[payload.length + 1];
+            System.arraycopy(payload, 0, normalized, 1, payload.length);
+            payload = normalized;
+        }
         if (pendingConfig != null) {
-            ByteArrayOutputStream merged = new ByteArrayOutputStream(pendingConfig.length + data.length);
-            merged.write(pendingConfig, 0, pendingConfig.length);
-            merged.write(data, 0, data.length);
+            byte[] config = H264.toAnnexB(pendingConfig);
+            ByteArrayOutputStream merged = new ByteArrayOutputStream(config.length + payload.length);
+            merged.write(config, 0, config.length);
+            merged.write(payload, 0, payload.length);
             payload = merged.toByteArray();
-            pendingConfig = null;
         }
         if (payload.length < 5) return null;
         if (payload[0] == 0 && payload[1] == 0 && payload[2] == 0 && payload[3] == 1) return payload;
-        if (payload[0] == 0 && payload[1] == 0 && payload[2] == 1) {
-            byte[] normalized = new byte[payload.length + 1];
-            System.arraycopy(payload, 0, normalized, 1, payload.length);
-            return normalized;
-        }
         return null;
     }
 

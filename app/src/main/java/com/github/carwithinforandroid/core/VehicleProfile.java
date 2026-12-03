@@ -59,9 +59,9 @@ public final class VehicleProfile {
     /** 内置预设。参数来自 ninebot_pro README 的公开规格；小牛为通用占位，需实车取证。 */
     public static List<VehicleProfile> presets() {
         List<VehicleProfile> list = new ArrayList<>(Arrays.asList(
-                new VehicleProfile("nwt150", "五羊本田", "NWT150",
-                        480, 638, 30, 2500, 80, CODEC_H264, TRANSPORT_HONDA_PXC, 10930,
-                        true, "本田 PXC", "H.264/TCP 10920/10921/10922，探测 10930。同族 NWF125 上报过 480×638，连上后以日志里的仪表尺寸为准"),
+                new VehicleProfile("nwt150", "五羊本田", "NWT150 7寸",
+                        1024, 600, 30, 2500, 80, CODEC_H264, TRANSPORT_HONDA_PXC, 10930,
+                        true, "本田 PXC", "7寸预设 1024×600。握手后改用仪表上报尺寸，避免强行大尺寸导致黑屏"),
                 new VehicleProfile("zeeho_ae4m2", "极核", "AE4 MAX2+ 6.2寸",
                         1024, 480, 25, 2500, 80, CODEC_H264, TRANSPORT_PXC_TCP, 10930,
                         true, "极核 PXC", "H.264/TCP 10710/10711/10922。NWT150 不要选这项"),
