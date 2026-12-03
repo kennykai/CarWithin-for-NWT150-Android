@@ -1,6 +1,6 @@
 /p# NWT150 合并说明
 
-【NWT150 车主 还在测试中。。。。】
+【NWT150 车主 还在测试中。。。。  车机 目前有显示手机投屏标识】
 
 本目录以 [Andrew8102/Carwithin-for-android](https://github.com/Andrew8102/Carwithin-for-android) 为底，补上五羊本田 NWT150 的本田 PXC 输出。
 
