@@ -1132,7 +1132,37 @@ public class MainActivity extends Activity {
         row.addView(copyBtn);
         row.addView(clearBtn);
         card.addView(row);
+
+        Button exportBtn = button("导出运行日志文件", "#0D9488");
+        exportBtn.setOnClickListener(safe("导出运行日志", this::exportLog));
+        card.addView(exportBtn);
+
+        TextView exportTip = new TextView(this);
+        exportTip.setText("运行过程会持续写入日志文件，不只有屏幕上这几行。"
+                + "点导出后文件在「下载/NWT150」，也可分享出去再拿来对代码。");
+        exportTip.setTextSize(11f);
+        exportTip.setTextColor(Color.parseColor(MUTED));
+        exportTip.setPadding(0, dp(4), 0, 0);
+        card.addView(exportTip);
         root.addView(card);
+    }
+
+    private void exportLog() {
+        try {
+            android.net.Uri uri = com.github.carwithinforandroid.core.LogFile.export(this);
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("text/plain");
+            share.putExtra(Intent.EXTRA_STREAM, uri);
+            share.putExtra(Intent.EXTRA_SUBJECT, "NWT150 运行日志");
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(share, "导出运行日志"));
+            String saved = "日志已导出到 下载/NWT150";
+            LogBus.log(saved);
+            Toast.makeText(this, saved, Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            LogBus.log("导出日志失败：" + e.getMessage());
+            Toast.makeText(this, "导出失败：" + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     /** 把运行日志复制到剪贴板，方便没有 adb 时把崩溃信息发回。 */
@@ -1154,7 +1184,7 @@ public class MainActivity extends Activity {
         LogBus.clear();
         CrashGuard.clearLastCrash(this);
         render();
-        Toast.makeText(this, "日志已清空", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "屏幕日志已清空，文件记录仍保留", Toast.LENGTH_SHORT).show();
     }
 
     private void addFooter(LinearLayout root) {

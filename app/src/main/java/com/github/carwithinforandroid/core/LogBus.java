@@ -22,6 +22,7 @@ public final class LogBus {
             LINES.remove(0);
         }
         android.util.Log.i("CarWithin", message);
+        LogFile.append(line);
     }
 
     public static List<String> lines() {
